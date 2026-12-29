@@ -17,6 +17,7 @@ struct FakeChild {
     HANDLE process=nullptr;
     bool start(const wchar_t*,wchar_t* cmd,const wchar_t*) {
         bool test=wcsstr(cmd,L"--dry-run")!=nullptr;
+        if(!wcsstr(cmd,L"--wf-raw-filter=ifIdx!=42")) return false;
         process=CreateEventW(nullptr,TRUE,test||scenario==1,nullptr);
         if(!test) {mockProcess=process;started++;}
         if(process) workers++;
@@ -28,8 +29,10 @@ struct FakeLink {
     FakeRuntime &rt;
     NET_LUID id{};
     bool allocated=false;
+    DWORD index=42;
+    HANDLE process=CreateEventW(nullptr,TRUE,scenario==8,nullptr);
     DWORD open(){allocated=true;links++;id.Value=99;return scenario==2?ERROR_ALREADY_EXISTS:0;}
-    ~FakeLink(){if(allocated) links--;}
+    ~FakeLink(){ CloseHandle(process);if(allocated) links--;}
 };
 static DWORD checkFake(NET_LUID id){
     hits++;
@@ -71,8 +74,8 @@ static DWORD availableFake(){return 0;}
 #undef main
 #undef WaitForSingleObject
 int main(){
-    DWORD expect[]={0,ERROR_PROCESS_ABORTED,ERROR_ALREADY_EXISTS,ERROR_BAD_NETPATH,ERROR_PROCESS_ABORTED,0,ERROR_BAD_ARGUMENTS,ERROR_BUSY};
-    for(scenario=0;scenario<8;scenario++){
+    DWORD expect[]={0,ERROR_PROCESS_ABORTED,ERROR_ALREADY_EXISTS,ERROR_BAD_NETPATH,ERROR_PROCESS_ABORTED,0,ERROR_BAD_ARGUMENTS,ERROR_BUSY,ERROR_PROCESS_ABORTED};
+    for(scenario=0;scenario<9;scenario++){
         current=SERVICE_START_PENDING;
         everRunning=false; hits=started=0;
         stopEvent=CreateEventW(nullptr,TRUE,FALSE,nullptr);
@@ -83,7 +86,7 @@ int main(){
         }
         CloseHandle(stopEvent);
         if(r!=expect[scenario] || links || workers || everRunning!=(scenario==0||scenario==4||scenario==5)
-              || started!=(scenario<6?1:0)){
+              || started!=((scenario<6&&scenario!=2)||scenario==8?1:0)){
             printf("FAIL simulated case %d, code %lu, workers %d, links %d\n",scenario,r,workers,links); return 1;
         }
     }

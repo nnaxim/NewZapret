@@ -46,10 +46,17 @@ static DWORD run() {
     if(!rt.init(true)) return lastFailure();
     Bundle files{rt};
     if(!files.init()) return lastFailure();
+    Link link{rt};
+    if((e=link.open())) return e;
     wchar_t cmd[16384];
+    auto prepare=[&](bool dry){
+        if(!command(cmd,dry)) return false;
+        size_t used=wcslen(cmd);
+        return swprintf(cmd+used,16384-used,L" --wf-raw-filter=ifIdx!=%lu",(unsigned long)link.index)>0;
+    };
     {
         Child test;
-        if(!command(cmd,true)) return ERROR_INVALID_PARAMETER;
+        if(!prepare(true)) return ERROR_INVALID_PARAMETER;
         if(!test.start(files.exe,cmd,rt.dir)) return lastFailure();
         DWORD result=0;
         if(WaitForSingleObject(test.process,16000)!=WAIT_OBJECT_0) return ERROR_TIMEOUT;
@@ -58,15 +65,13 @@ static DWORD run() {
     report(SERVICE_START_PENDING);
     // Launch the same immutable winws2 profile as manual NewZapret.
     Child worker;
-    if(!command(cmd,false)) return ERROR_INVALID_PARAMETER;
+    if(!prepare(false)) return ERROR_INVALID_PARAMETER;
     if(!worker.start(files.exe,cmd,rt.dir)) return lastFailure();
     if(WaitForSingleObject(worker.process,2200)!=WAIT_TIMEOUT) return ERROR_PROCESS_ABORTED;
-    Link link{rt};
-    if((e=link.open())) return e;
     report(SERVICE_START_PENDING);
-    HANDLE events[]={stopEvent,worker.process};
+    HANDLE events[]={stopEvent,worker.process,link.process};
     for(int i=0;i<80;i++) {
-        DWORD w=WaitForMultipleObjects(2,events,FALSE,150);
+        DWORD w=WaitForMultipleObjects(3,events,FALSE,150);
         if(w==WAIT_OBJECT_0) return 0;
         if(w!=WAIT_TIMEOUT) return ERROR_PROCESS_ABORTED;
         e=checkInterface(link.id);
@@ -76,7 +81,7 @@ static DWORD run() {
     if(e) return e;
     report(SERVICE_RUNNING);
     for(;;) {
-        DWORD w=WaitForMultipleObjects(2,events,FALSE,10000);
+        DWORD w=WaitForMultipleObjects(3,events,FALSE,10000);
         if(w==WAIT_OBJECT_0) return 0;
         if(w!=WAIT_TIMEOUT) return ERROR_PROCESS_ABORTED;
         if((e=checkInterface(link.id))) return e;

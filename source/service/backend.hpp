@@ -5,13 +5,13 @@
 #include "payload/image.hpp"
 
 namespace nzsvc {
-inline bool correctHash(const unsigned char *data,DWORD size) {
+inline bool correctHash(const unsigned char *data,DWORD size,const unsigned char* pin=expectedHash) {
     BCRYPT_ALG_HANDLE alg=nullptr;
     unsigned char hash[32]{};
     if(BCryptOpenAlgorithmProvider(&alg,BCRYPT_SHA256_ALGORITHM,nullptr,0)<0) return false;
     auto status=BCryptHash(alg,nullptr,0,const_cast<PUCHAR>(data),size,hash,sizeof(hash));
     BCryptCloseAlgorithmProvider(alg,0);
-    return status>=0 && !memcmp(hash,expectedHash,sizeof(hash));
+    return status>=0 && !memcmp(hash,pin,sizeof(hash));
 }
 struct ScHandle {
     SC_HANDLE h=nullptr;
@@ -38,7 +38,7 @@ struct Paths {
             c.lpServiceStartName && !_wcsicmp(c.lpServiceStartName,L"LocalSystem") &&
             c.lpBinaryPathName && !_wcsicmp(c.lpBinaryPathName,cmd);
     }
-    DWORD verify() const {
+    DWORD verify(const unsigned char* pin=expectedHash) const {
         DWORD flags=GetFileAttributesW(folder);
         if(flags==INVALID_FILE_ATTRIBUTES) return lastFailure();
         if((flags&FILE_ATTRIBUTE_REPARSE_POINT)||!(flags&FILE_ATTRIBUTE_DIRECTORY)) return ERROR_ACCESS_DENIED;
@@ -56,7 +56,7 @@ struct Paths {
         if(!map.value) return lastFailure();
         auto bytes=static_cast<const unsigned char*>(MapViewOfFile(map.value,FILE_MAP_READ,0,0,0));
         if(!bytes) return lastFailure();
-        bool valid=correctHash(bytes,size.LowPart);
+        bool valid=correctHash(bytes,size.LowPart,pin);
         UnmapViewOfFile(bytes);
         return valid?0:ERROR_REVISION_MISMATCH;
     }
@@ -100,6 +100,7 @@ struct Backend {
         if(!readonly) {
             step="Проверка владельца файла службы";
             DWORD verified=path.verify();
+            if(verified==ERROR_REVISION_MISMATCH) verified=path.verify(previousHash);
             if(verified && !missing(verified)) return verified;
         }
 #endif
@@ -110,7 +111,64 @@ struct Backend {
         automatic=cfg->dwStartType==SERVICE_AUTO_START;
         return 0;
     }
-    DWORD verifyImage(){step="Проверка файла службы"; return path.verify();}
+#ifdef NZ_INSTALL
+    DWORD verifyImage(){
+        step="Проверка файла службы";
+        DWORD e=path.verify();
+        if(e!=ERROR_REVISION_MISMATCH||path.verify(previousHash)) return e;
+        puts("Найдена служба 0.4.0. Обновляю её с сохранением резервной копии на время запуска.");
+        step="Обновление службы";
+        if(!correctHash(hostBytes,sizeof(hostBytes))) return ERROR_INVALID_DATA;
+        GUID id{};
+        wchar_t nonce[42],next[MAX_PATH],prev[MAX_PATH];
+        if(FAILED(CoCreateGuid(&id)) || !StringFromGUID2(id,nonce,42) ||
+           swprintf(next,MAX_PATH,L"%ls\\%ls.new",path.folder,nonce)<0 ||
+           swprintf(prev,MAX_PATH,L"%ls\\%ls.old",path.folder,nonce)<0)
+            return ERROR_INVALID_NAME;
+        HANDLE f=CreateFileW(next,GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+        if(f==INVALID_HANDLE_VALUE) return lastFailure();
+        DWORD wrote=0;
+        bool ok=WriteFile(f,hostBytes,sizeof(hostBytes),&wrote,nullptr) && wrote==sizeof(hostBytes) && FlushFileBuffers(f);
+        CloseHandle(f);
+        if(!ok){DeleteFileW(next);return ERROR_WRITE_FAULT;}
+        bool wasRunning=running;
+        if((e=stop())){DeleteFileW(next);return e;}
+        for(int i=0;i<60;i++){
+            if(ReplaceFileW(path.file,next,prev,0,nullptr,nullptr)){e=0;break;}
+            e=lastFailure();
+            if(e!=ERROR_SHARING_VIOLATION && e!=ERROR_ACCESS_DENIED) break;
+            Sleep(100);
+        }
+        if(e){
+            DeleteFileW(next);
+            if(GetFileAttributesW(path.file)==INVALID_FILE_ATTRIBUTES)
+                MoveFileExW(prev,path.file,MOVEFILE_WRITE_THROUGH);
+            rollbackError=path.verify(previousHash);
+            if(!rollbackError && wasRunning) rollbackError=start();
+            return e;
+        }
+        e=path.verify();
+        if(!e) e=start();
+        if(!e) e=enable();
+        if(!e) {
+            running=true;
+            automatic=true;
+            if(!DeleteFileW(prev)) puts("Не удалось удалить резервный файл из защищённой папки.");
+            return 0;
+        }
+        rollbackError=stop();
+        if(!rollbackError){
+            for(int i=0;i<60;i++){
+                if(MoveFileExW(prev,path.file,MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)){rollbackError=0;break;}
+                rollbackError=lastFailure(); Sleep(100);
+            }
+        }
+        if(!rollbackError) rollbackError=path.verify(previousHash);
+        if(!rollbackError && wasRunning) rollbackError=start();
+        if(!rollbackError) puts("Предыдущая версия службы восстановлена.");
+        return e;
+    }
+#endif
     DWORD preflight() {
         step="Проверка запущенных экземпляров";
         Handle check;
@@ -149,7 +207,7 @@ struct Backend {
             nullptr,nullptr,L"Tcpip\0BFE\0",nullptr,nullptr);
         if(!service.h) return lastFailure();
         present=true;
-        wchar_t message[]=L"NewZapret: фильтрация WinDivert и локальный адаптер состояния. Без перенаправления интернета.";
+        wchar_t message[]=L"NewZapret — сетевой фильтр и адаптер для раздачи IPv4 через общий доступ Windows.";
         SERVICE_DESCRIPTIONW desc{message};
         ChangeServiceConfig2W(service.h,SERVICE_CONFIG_DESCRIPTION,&desc);
         return 0;
@@ -181,6 +239,9 @@ struct Backend {
     }
     DWORD enable() {
         step="Включение автозапуска";
+        wchar_t text[]=L"NewZapret — сетевой фильтр и адаптер для раздачи IPv4 через общий доступ Windows.";
+        SERVICE_DESCRIPTIONW description{text};
+        ChangeServiceConfig2W(service.h,SERVICE_CONFIG_DESCRIPTION,&description);
         if(!automatic && !ChangeServiceConfigW(service.h,SERVICE_NO_CHANGE,SERVICE_AUTO_START,
                 SERVICE_NO_CHANGE,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr)) return lastFailure();
         SERVICE_STATUS_PROCESS s{};
@@ -230,6 +291,9 @@ struct Backend {
         step="Проверка и удаление файла службы";
 #endif
         DWORD e=path.verify();
+#ifdef NZ_DELETE
+        if(e==ERROR_REVISION_MISMATCH) e=path.verify(previousHash);
+#endif
         if(!missing(e)) {
             if(e) return e;
             for(int i=0;i<40;i++) {

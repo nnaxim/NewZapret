@@ -67,7 +67,7 @@ static int runSetup() {
     }
 #ifdef NZ_INSTALL
     puts("Служба NewZapret работает. Автозапуск включён.");
-    puts("Адаптер NewZapret виден в ncpa.cpl. Интернет остаётся на Wi-Fi или Ethernet.");
+    puts("Для раздачи отключи Way, выбери NewZapret источником в мобильном хот-споте Windows.");
 #else
     if(b.deletionPending) puts("Служба остановлена и помечена для удаления. Закрой окно «Службы».");
     else puts("Служба NewZapret удалена или уже отсутствовала. Обычный EXE сохранён.");
@@ -87,7 +87,14 @@ static int checkOnly() {
     if(e) puts("NewZapret interface: not found");
     else {
         e=checkInterface(id);
-        printf("NewZapret interface: %s\n",!e?"up / no default route":"check link or routes");
+        printf("NewZapret interface: %s\n",!e?"up":"check link or routes");
+        PMIB_IPFORWARD_TABLE2 t=nullptr;
+        if(!GetIpForwardTable2(AF_INET,&t)){
+            DWORD metric=0;
+            for(ULONG i=0;i<t->NumEntries;i++) if(isDefault(t->Table[i],id)) metric=t->Table[i].Metric;
+            printf("Hotspot IPv4: %s\n",metric==1?"sharing active":metric==4096?"standby / select NewZapret in hotspot":"no tunnel route / check Way, physical connection or service version");
+            FreeMibTable(t);
+        }
         if(!b.present) return 1;
     }
     return (b.present && (!b.running || !b.automatic || e))?1:0;

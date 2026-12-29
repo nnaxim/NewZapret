@@ -60,7 +60,10 @@ inline DWORD verifyRoute(NET_LUID id) {
     DWORD e=GetIpForwardTable2(AF_UNSPEC,&t);
     if(e) return e;
     for(ULONG i=0;i<t->NumEntries;i++) if(isDefault(t->Table[i],id)) {
-        e=ERROR_BAD_NETPATH; break;
+        const auto &r=t->Table[i];
+        // Only our IPv4 peer 198.19.250.2 in network byte order.
+        if(r.NextHop.si_family!=AF_INET || r.NextHop.Ipv4.sin_addr.S_un.S_addr!=0x02fa13c6u ||
+           (r.Metric!=4096 && r.Metric!=1)) { e=ERROR_BAD_NETPATH; break; }
     }
     FreeMibTable(t);
     return e;
