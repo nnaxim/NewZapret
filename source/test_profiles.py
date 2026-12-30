@@ -28,8 +28,12 @@ for t in args:
         assert lua.eval('type('+fn+')')=='function',fn
 profiles=' '.join(args).split(' --new ')
 assert len(profiles)==6
-assert '--hostlist-domains=googlevideo.com ' in profiles[0]
-assert '--hostlist-domains=googlevideo.com ' in profiles[1]
+assert all('--hostlist=video.txt ' in profile for profile in profiles[:2])
+assert '--hostlist=sites.txt' in profiles[-1] and '--hostlist=discord.txt' in profiles[-2]
+assert '--filter-udp=1024-65535' in profiles[3] and '--filter-l7=discord,stun' in profiles[3]
+for transport in ('tcp','udp'):
+    assert '--wf-'+transport+'-out=443,1024-65535' in args
+    assert '--filter-'+transport+'=443,1024-65535' in args
 assert '--lua-desync=drop' not in ' '.join(profiles[1:])
 assert not any('--ipset' in t or '--wf-tcp-in=' in t for t in args)
 for profile in profiles[-2:]:

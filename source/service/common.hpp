@@ -54,6 +54,11 @@ inline bool isDefault(const MIB_IPFORWARD_ROW2 &route,NET_LUID id) {
     return id.Value && id.Value==route.InterfaceLuid.Value &&
         route.DestinationPrefix.PrefixLength==0;
 }
+inline bool ownedRoute(const MIB_IPFORWARD_ROW2 &r,NET_LUID id) {
+    return isDefault(r,id) && r.NextHop.si_family==AF_INET &&
+        r.NextHop.Ipv4.sin_addr.S_un.S_addr==0x02fa13c6u &&
+        (r.Metric==4096 || r.Metric==1);
+}
 inline DWORD verifyRoute(NET_LUID id) {
     if(!id.Value) return ERROR_INVALID_DATA;
     PMIB_IPFORWARD_TABLE2 t=nullptr;
@@ -62,8 +67,7 @@ inline DWORD verifyRoute(NET_LUID id) {
     for(ULONG i=0;i<t->NumEntries;i++) if(isDefault(t->Table[i],id)) {
         const auto &r=t->Table[i];
         // Only our IPv4 peer 198.19.250.2 in network byte order.
-        if(r.NextHop.si_family!=AF_INET || r.NextHop.Ipv4.sin_addr.S_un.S_addr!=0x02fa13c6u ||
-           (r.Metric!=4096 && r.Metric!=1)) { e=ERROR_BAD_NETPATH; break; }
+        if(!ownedRoute(r,id)) { e=ERROR_BAD_NETPATH; break; }
     }
     FreeMibTable(t);
     return e;

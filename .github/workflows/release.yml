@@ -2,19 +2,18 @@ name: Release NewZapret
 
 on:
   push:
-    branches: [main]
-  workflow_dispatch:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
 
 permissions:
   contents: write
 
 jobs:
   release:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref_type == 'tag' && !github.event.deleted
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - name: Check out the pushed commit
+      - name: Check out the tagged version
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
@@ -28,7 +27,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          tag="build-$GITHUB_RUN_NUMBER-${GITHUB_SHA:0:7}"
+          tag="$GITHUB_REF_NAME"
           archive=NewZapret-Windows-x64.zip
           notes="$RUNNER_TEMP/notes.md"
           {
@@ -38,7 +37,7 @@ jobs:
             echo '- Для автозапуска закройте обычную версию и запустите `NewZapret_install_service.exe`.'
             echo '- Для удаления службы запустите `NewZapret_delete_service.exe`.'
             echo
-            echo 'Инструкция по раздаче Wi-Fi находится в `source/service/README.md`.'
+            echo 'Инструкция по раздаче Wi-Fi находится в `HOTSPOT.md`.'
             echo
             echo "SHA-256 архива — $(sha256sum "$archive" | cut -d ' ' -f1)"
           } > "$notes"
@@ -52,6 +51,6 @@ jobs:
             fi
           else
             gh release create "$tag" "$archive" -R "$GITHUB_REPOSITORY" \
-              --target "$GITHUB_SHA" --title "NewZapret Windows x64 #$GITHUB_RUN_NUMBER" \
+              --verify-tag --title "NewZapret $tag · Windows x64" \
               --notes-file "$notes"
           fi

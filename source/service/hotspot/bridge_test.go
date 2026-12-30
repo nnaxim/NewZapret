@@ -35,6 +35,17 @@ func TestNoBypass(t *testing.T) {
 	}
 }
 
+func TestUplinkResumesAfterSplitTunnelDisconnect(t *testing.T) {
+	eth := route{path: path{22, netip.MustParseAddr("192.0.2.2"), 35}, hardware: true}
+	wifi := route{path: path{23, netip.MustParseAddr("192.0.2.3"), 55}, hardware: true}
+	half := route{path: path{index: 74, cost: 2}, prefix: 1}
+	for i, rows := range [][]route{{wifi, eth}, {eth, half, half, wifi}, {eth, wifi}, {wifi}} {
+		if got, want := selectPath(rows).index, []int{22, 0, 22, 23}[i]; got != want {
+			t.Fatalf("step %d: index %d, want %d", i, got, want)
+		}
+	}
+}
+
 // Two isolated network stacks with a simulated Wintun link. There is no
 // physical adapter and no external network connection anywhere in this test.
 func TestPacketRoundTrip(t *testing.T) {
@@ -117,6 +128,96 @@ func TestPacketRoundTrip(t *testing.T) {
 					}
 				}
 			})
+		}
+	}
+}
+
+func TestDNSFallback(t *testing.T) {
+	servers := []netip.Addr{netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("192.0.2.2")}
+	query := []byte{7, 55, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 'a', 0, 0, 1, 0, 1}
+	for _, tc := range []struct {
+		name  string
+		first int
+		calls int
+		code  byte
+	}{
+		{"timeout", -1, 2, 0}, {"wrong ID", -2, 2, 0}, {"servfail", 2, 2, 0}, {"nxdomain", 3, 1, 3}, {"success", 0, 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			dial := func(ctx context.Context, network, dest string) (net.Conn, error) {
+				if network != "udp4" || dest != net.JoinHostPort(servers[calls].String(), "53") {
+					t.Fatal(dest)
+				}
+				rc := 0
+				if calls == 0 {
+					rc = tc.first
+				}
+				calls++
+				a, b := net.Pipe()
+				go func() {
+					defer b.Close()
+					packet := make([]byte, len(query))
+					if _, err := io.ReadFull(b, packet); err != nil {
+						return
+					}
+					if rc == -1 {
+						_, _ = b.Read(packet)
+						return
+					}
+					if rc == -2 {
+						packet[1]++
+					} else {
+						packet[3] = byte(rc)
+					}
+					packet[2] |= 128
+					_, _ = b.Write(packet)
+				}()
+				return a, nil
+			}
+			answer := queryDNS(query, servers, dial, 100*time.Millisecond)
+			if calls != tc.calls || len(answer) < 12 || answer[3] != tc.code || answer[1] != 55 {
+				t.Fatalf("calls=%d, answer=%v", calls, answer)
+			}
+		})
+	}
+}
+
+func TestDNSOnlyResolverTCP(t *testing.T) {
+	q := []byte{7, 55, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 'a', 0, 0, 1, 0, 1}
+	up := []netip.Addr{netip.MustParseAddr("192.0.2.1")}
+	for _, long := range []bool{false, true} {
+		calls := 0
+		dial := func(ctx context.Context, n, d string) (net.Conn, error) {
+			calls++
+			if d != "192.0.2.1:53" {
+				t.Fatal(d)
+			}
+			if n == "udp4" {
+				return nil, net.ErrClosed
+			}
+			if n != "tcp4" {
+				t.Fatal(n)
+			}
+			a, b := net.Pipe()
+			go func() {
+				defer b.Close()
+				frame := make([]byte, len(q)+2)
+				if _, err := io.ReadFull(b, frame); err != nil || int(frame[1]) != len(q) || !bytes.Equal(frame[2:], q) {
+					return
+				}
+				frame[4] |= 128
+				if long {
+					frame[0] = 2
+					frame = append(frame, make([]byte, 512)...)
+				}
+				_, _ = b.Write(frame)
+			}()
+			return a, nil
+		}
+		a := queryDNS(q, up, dial, time.Second)
+		if calls != 2 || len(a) < 12 || a[1] != q[1] || (a[2]&2 != 0) != long || len(a) > 512 || !bytes.Equal(a[12:], q[12:]) {
+			t.Fatalf("calls=%d, reply=%v", calls, a)
 		}
 	}
 }

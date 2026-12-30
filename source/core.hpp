@@ -89,10 +89,10 @@ inline Plan plan(const Byte *p,unsigned n,unsigned variant) {
     const Byte *t=p+ip;
     unsigned h=ip+(t[12]>>4)*4;
     unsigned port=read16(t+2);
-    if (port!=443 && port!=8443 && port!=2053 && port!=2083 && port!=2087 && port!=2096) return {};
+    if (port!=443 && port<1024) return {};
     if(h<ip+20 || h>=n || (t[13]&0x37)!=0x10) return {};
     Name s=parse(p+h,n-h);
-    if(s.target==Other || (port!=443 && s.target!=Discord)) return {};
+    if(s.target==Other) return {};
     Plan q{ip,h,n-h};
     q.target=s.target;
     if(variant==1) {

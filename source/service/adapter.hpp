@@ -64,10 +64,10 @@ struct Link {
     void close() {
         if(process && halt.value){
             SetEvent(halt.value);
-            WaitForSingleObject(process,3000);
+            WaitForSingleObject(process,8000);
         }
         relay.stop();
-        if(process) WaitForSingleObject(process,1800);
+        if(process) {WaitForSingleObject(process,1800);process=nullptr;}
         if(ownsHelper) {rt.removeOwn(helper);ownsHelper=false;}
         if(adapter) {destroy(adapter);adapter=nullptr;}
         if(library) {FreeLibrary(library);library=nullptr;}

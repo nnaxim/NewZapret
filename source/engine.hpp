@@ -6,8 +6,7 @@ using namespace nz;
 // Only the beginning of outbound TLS client handshakes, never the download.
 static const char filter[]=
     "outbound and !loopback and !impostor and tcp and tcp.Ack and !tcp.Syn and !tcp.Fin and !tcp.Rst "
-    "and (tcp.DstPort == 443 or tcp.DstPort == 8443 or tcp.DstPort == 2053 or "
-    "tcp.DstPort == 2083 or tcp.DstPort == 2087 or tcp.DstPort == 2096) "
+    "and (tcp.DstPort == 443 or tcp.DstPort >= 1024) "
     "and tcp.PayloadLength >= 44 and tcp.Payload[0] == 22 and tcp.Payload[1] == 3 and tcp.Payload[5] == 1";
 
 struct Engine {

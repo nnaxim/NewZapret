@@ -1,5 +1,6 @@
 #pragma once
 #include "runtime.hpp"
+#include "sites.hpp"
 struct Asset { const wchar_t* name; const unsigned char* bytes; DWORD size; };
 #include "build/bundle.hpp"
 
@@ -44,7 +45,15 @@ struct Bundle {
     wchar_t filenames[count][MAX_PATH]{};
     bool owned[count]{};
     const wchar_t *exe=nullptr;
-    bool init() {
+    wchar_t lists[3][MAX_PATH]{};
+    bool saved[3]{};
+    bool init(bool service=false) {
+        DWORD e=service?sites.installed():sites.besideExe();
+        if(e) { if(!service) sites.explain(); SetLastError(e);return false; }
+        for(unsigned i=0;i<3;i++) {
+            if(swprintf(lists[i],MAX_PATH,L"%ls\\%ls",rt.dir,sites.files[i])<0 ||
+               !Runtime::save(lists[i],(const unsigned char*)sites.names[i],sites.used[i],saved[i])) return false;
+        }
         for(unsigned i=0;i<count;i++) {
             const Asset &asset=assets[i];
             if(swprintf(filenames[i],MAX_PATH,L"%ls\\%ls",rt.dir,asset.name)<0 ||
@@ -53,7 +62,10 @@ struct Bundle {
         }
         return exe!=nullptr;
     }
-    ~Bundle(){ for(unsigned i=0;i<count;i++) if(owned[i]) rt.removeOwn(filenames[i]); }
+    ~Bundle(){
+        for(unsigned i=0;i<count;i++) if(owned[i]) rt.removeOwn(filenames[i]);
+        for(unsigned i=0;i<3;i++) if(saved[i]) rt.removeOwn(lists[i]);
+    }
 };
 static bool command(wchar_t *buf,bool dry) {
     return swprintf(buf,16384,L"winws2.exe %ls%ls",dry?L"--dry-run ":L"",options)>0;
@@ -62,10 +74,11 @@ static bool profilesTest() {
     wchar_t buf[16384];
     if(!command(buf,true) || !wcsstr(buf,L"--dry-run ") || !command(buf,false) || wcsstr(buf,L"--dry-run ")) return false;
     const wchar_t* required[]={L"--lua-init=@zapret-auto.lua",L"--name=GooglevideoWS",L"--name=DiscordVoice",
+            L"--wf-tcp-out=443,1024-65535", L"--wf-udp-out=443,1024-65535", L"--hostlist=sites.txt",
             L"--lua-desync=circular:key=discord:", L"--lua-desync=circular:key=youtube:"};
     for(auto marker:required) if(!wcsstr(buf,marker)) return false;
     for(const auto& a:assets) if(!a.size || wcspbrk(a.name,L"\\/:") || wcsstr(a.name,L"..")) return false;
-    return !wcsstr(buf,L"--ipset=") && !wcsstr(buf,L"--wf-udp-out=1-65535");
+    return testSites() && !wcsstr(buf,L"--ipset=") && !wcsstr(buf,L"--wf-udp-out=1-65535");
 }
 static int compat(Runtime &rt,HANDLE stop) {
     Bundle files{rt};
@@ -75,7 +88,7 @@ static int compat(Runtime &rt,HANDLE stop) {
         wchar_t cmd[16384];
         Child child;
         if(!command(cmd,dry!=0) || !child.start(files.exe,cmd,rt.dir)) {
-            printf("Ошибка запуска winws2 %lu. Проверь сообщения Windows.\n",GetLastError());
+            printf("Ошибка запуска winws2 %lu. Проверьте сообщения Windows.\n",GetLastError());
             return 10;
         }
         HANDLE handles[]={stop,child.process};
@@ -90,14 +103,14 @@ static int compat(Runtime &rt,HANDLE stop) {
             continue;
         }
         if(event==WAIT_TIMEOUT) {
-            puts("winws2 запущен. Подбор для новых подключений идёт автоматически.");
-            puts("Для остановки нажми Ctrl+C.");
+            puts("NewZapret работает. Можно открывать сайты и приложения.");
+            puts("Оставьте это окно открытым. Для остановки нажмите Ctrl+C.");
             event=WaitForMultipleObjects(2,handles,FALSE,INFINITE);
             if(event==WAIT_OBJECT_0) return 0;
         }
         DWORD code=0;
         GetExitCodeProcess(child.process,&code);
-        printf("winws2 завершился, код %lu. Проверь сообщения выше.\n",code);
+        printf("winws2 завершился, код %lu. Проверьте сообщения выше.\n",code);
         return 12;
     }
     return 0;

@@ -38,7 +38,7 @@ type route struct {
 func selectPath(rows []route) path {
 	var best route
 	for _, r := range rows {
-		// Do not bypass full tunnels or split-default VPNs (including Way).
+		// Do not bypass full tunnels or split-default VPNs.
 		if r.prefix == 1 {
 			return path{}
 		}
@@ -119,37 +119,41 @@ type router struct {
 	id        ip.LUID
 	active    atomic.Pointer[path]
 	owns      bool
-	resolver  atomic.Pointer[netip.Addr]
+	resolvers atomic.Pointer[[]netip.Addr]
 	ownDNS    bool
 	lastDNS   time.Time
-	lastIndex int
+	lastPath  path
 }
 
 // DNS has its own internal endpoint, reachable only on this Wintun.
 // The only allowed upstream is the IPv4 DNS configured on the chosen uplink.
 func (r *router) configureDNS(p path) {
-	if p.index == r.lastIndex && time.Since(r.lastDNS) < 15*time.Second {
+	if p == r.lastPath && time.Since(r.lastDNS) < 15*time.Second {
 		return
 	}
-	r.lastIndex = p.index
+	r.lastPath = p
 	r.lastDNS = time.Now()
-	var resolver netip.Addr
+	var resolvers []netip.Addr
 	if luid, e := ip.LUIDFromIndex(uint32(p.index)); e == nil {
 		if list, e := luid.DNS(); e == nil {
 			for _, addr := range list {
 				addr = addr.Unmap()
 				if addr.Is4() && addr.IsGlobalUnicast() && !local.Contains(addr) && addr != p.source {
-					resolver = addr
-					break
+					if len(resolvers) == 0 || resolvers[0] != addr {
+						resolvers = append(resolvers, addr)
+					}
+					if len(resolvers) == 2 {
+						break
+					}
 				}
 			}
 		}
 	}
-	if !resolver.IsValid() {
+	if len(resolvers) == 0 {
 		r.clearDNS()
 		return
 	}
-	r.resolver.Store(&resolver)
+	r.resolvers.Store(&resolvers)
 	if !r.ownDNS {
 		if list, e := r.id.DNS(); e != nil {
 			return
@@ -164,9 +168,11 @@ func (r *router) configureDNS(p path) {
 	}
 }
 func (r *router) clearDNS() {
-	r.resolver.Store(nil)
+	r.resolvers.Store(nil)
 	if r.ownDNS {
-		if list, e := r.id.DNS(); e == nil {
+		if list, e := r.id.DNS(); e != nil {
+			return
+		} else {
 			for _, a := range list {
 				if a.Unmap().Is4() && a.Unmap() != peer {
 					r.ownDNS = false
@@ -185,17 +191,35 @@ func (r *router) dial(ctx context.Context, n, d string) (net.Conn, error) {
 		return nil, net.ErrClosed
 	}
 	if d == net.JoinHostPort(peer.String(), "53") {
-		dns := r.resolver.Load()
-		if dns == nil {
+		servers := r.resolvers.Load()
+		if servers == nil {
 			return nil, net.ErrClosed
 		}
-		d = net.JoinHostPort(dns.String(), "53")
+		for _, addr := range *servers {
+			try, cancel := context.WithTimeout(ctx, 2*time.Second)
+			conn, err := dialOn(*p, try, n, net.JoinHostPort(addr.String(), "53"))
+			cancel()
+			if err == nil {
+				return conn, nil
+			}
+		}
+		return nil, net.ErrClosed
 	}
 	return dialOn(*p, ctx, n, d)
 }
+func (r *router) dnsRequest(q []byte) []byte {
+	p := r.active.Load()
+	servers := r.resolvers.Load()
+	if p == nil || servers == nil {
+		return nil
+	}
+	return queryDNS(q, *servers, func(ctx context.Context, n, d string) (net.Conn, error) {
+		return dialOn(*p, ctx, n, d)
+	}, 1200*time.Millisecond)
+}
 func (r *router) withdraw() error {
 	r.active.Store(nil)
-	r.lastIndex = 0
+	r.lastPath = path{}
 	defer r.clearDNS()
 	if !r.owns {
 		return nil
@@ -216,8 +240,8 @@ func (r *router) update(shared bool) error {
 	if shared {
 		cost = sharing
 	}
-	r.active.Store(&p)
 	r.configureDNS(p)
+	r.active.Store(&p)
 	if !r.owns {
 		if err := r.id.AddRoute(internet, peer, cost); err != nil {
 			return err
@@ -226,6 +250,15 @@ func (r *router) update(shared bool) error {
 		return nil
 	}
 	row, err := r.id.Route(internet, peer)
+	if errors.Is(err, windows.ERROR_NOT_FOUND) {
+		// Network transitions can remove a route without stopping the adapter.
+		r.owns = false
+		if err = r.id.AddRoute(internet, peer, cost); err != nil {
+			return err
+		}
+		r.owns = true
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -267,6 +300,7 @@ func serve(id ip.LUID, pulse, stop windows.Handle) error {
 	if err != nil {
 		return err
 	}
+	b.dns = r.dnsRequest
 	defer b.stack.Close()
 	session, err := a.StartSession(4 << 20)
 	if err != nil {
@@ -276,8 +310,15 @@ func serve(id ip.LUID, pulse, stop windows.Handle) error {
 	if err = configure(id); err != nil {
 		return err
 	}
-	defer id.DeleteIPAddress(local)
-	defer r.withdraw()
+	defer func() {
+		for i := 0; i < 3; i++ {
+			if r.withdraw() == nil && !r.ownDNS {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		_ = id.DeleteIPAddress(local)
+	}()
 	ctx, cancel := context.WithCancel(context.Background())
 	exited := make(chan struct{})
 	defer func() { cancel(); <-exited }()

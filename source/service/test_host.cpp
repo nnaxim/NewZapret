@@ -10,7 +10,7 @@ struct FakeRuntime {const wchar_t *dir=L"mock";bool init(bool live){return live;
 struct FakeBundle {
     FakeRuntime &rt;
     const wchar_t* exe=L"mock";
-    bool init(){return true;}
+    bool init(bool service){return service;}
 };
 static HANDLE mockProcess;
 struct FakeChild {

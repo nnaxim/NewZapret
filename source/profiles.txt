@@ -1,6 +1,6 @@
 # Each non-comment line is one literal winws2 argument, embedded during build.
---wf-tcp-out=443,2053,2083,2087,2096,8443
---wf-udp-out=443,19294-19344,50000-50100
+--wf-tcp-out=443,1024-65535
+--wf-udp-out=443,1024-65535
 --wf-tcp-empty=1
 --ipcache-hostname=1
 --lua-init=@zapret-lib.lua
@@ -15,16 +15,17 @@
 
 # Prefer the TCP video path on Googlevideo only. Other UDP/443 traffic stays available.
 --name=VideoTransport
---filter-udp=443
---hostlist-domains=googlevideo.com
+--filter-udp=443,1024-65535
+--filter-l7=quic
+--hostlist=video.txt
 --payload=quic_initial
 --lua-desync=drop
 --new
 
 # Flowseal 2.0.0 YouTube WS default for the media CDN.
 --name=GooglevideoWS
---filter-tcp=443
---hostlist-domains=googlevideo.com
+--filter-tcp=443,1024-65535
+--hostlist=video.txt
 --payload=all
 --in-range=-s1
 --lua-desync=wssize_first_retry
@@ -36,14 +37,16 @@
 --new
 
 --name=ServiceQUIC
---filter-udp=443
---hostlist-domains={YT},{DC}
+--filter-udp=443,1024-65535
+--filter-l7=quic
+--hostlist=sites.txt
+--hostlist=discord.txt
 --payload=quic_initial
 --lua-desync=fake:blob=quic_google:repeats=6
 --new
 
 --name=DiscordVoice
---filter-udp=19294-19344,50000-50100
+--filter-udp=1024-65535
 --filter-l7=discord,stun
 --payload=discord_ip_discovery,stun
 --lua-desync=fake:blob=voice_sample:repeats=6
@@ -51,8 +54,8 @@
 
 # The native zapret2 orchestrator stores independent state per hostname.
 --name=Discord
---filter-tcp=443,2053,2083,2087,2096,8443
---hostlist-domains={DC}
+--filter-tcp=443,1024-65535
+--hostlist=discord.txt
 --payload=all
 --in-range=-s5556
 --lua-desync=circular:key=discord:reqhost:fails=2:time=60:retrans=2:maxseq=16384
@@ -65,8 +68,8 @@
 --new
 
 --name=YouTube
---filter-tcp=443
---hostlist-domains={YT}
+--filter-tcp=443,1024-65535
+--hostlist=sites.txt
 --payload=all
 --in-range=-s5556
 --lua-desync=circular:key=youtube:reqhost:fails=2:time=60:retrans=2:maxseq=16384

@@ -1,4 +1,4 @@
-"""Package committed Windows binaries and sources without executing them."""
+"""Package committed Windows binaries and user files without executing them."""
 from pathlib import Path
 import hashlib
 import subprocess
@@ -8,7 +8,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 PROGRAMS = ("NewZapret.exe", "NewZapret_install_service.exe", "NewZapret_delete_service.exe")
-FILES = (*PROGRAMS, "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md")
+FILES = (*PROGRAMS, "sites.txt", "README.md", "HOTSPOT.md", "LICENSE")
 FOLDER = "NewZapret/"
 
 
@@ -19,13 +19,14 @@ def git(*args):
 def package(revision, output):
     commit = git("rev-parse", "--verify", "--end-of-options", revision + "^{commit}").decode().strip()
     git("-c", "core.autocrlf=false", "archive", "--format=zip", "--prefix=" + FOLDER,
-        "--output=" + str(output), commit, "--", *FILES, "source", "licenses")
+        "--output=" + str(output), commit, "--", *FILES)
     with zipfile.ZipFile(output) as archive:
         corrupt = archive.testzip()
         if corrupt:
             raise ValueError(f"Corrupt file: {corrupt}")
-        for name in (*FILES, "source/service/README.md", "source/service/WINTUN-LICENSE.txt",
-                     "source/vendor/LICENSE", "licenses/Flowseal.txt", "licenses/zapret2.txt"):
+        if {n for n in archive.namelist() if not n.endswith("/")} != {FOLDER + f for f in FILES}:
+            raise ValueError("Unexpected ZIP contents")
+        for name in FILES:
             if not archive.getinfo(FOLDER + name).file_size:
                 raise ValueError(f"Empty file: {name}")
         for name in PROGRAMS:

@@ -45,7 +45,7 @@ static DWORD run() {
     Runtime rt;
     if(!rt.init(true)) return lastFailure();
     Bundle files{rt};
-    if(!files.init()) return lastFailure();
+    if(!files.init(true)) return lastFailure();
     Link link{rt};
     if((e=link.open())) return e;
     wchar_t cmd[16384];
@@ -63,7 +63,7 @@ static DWORD run() {
         if(!GetExitCodeProcess(test.process,&result) || result) return ERROR_BAD_ARGUMENTS;
     }
     report(SERVICE_START_PENDING);
-    // Launch the same immutable winws2 profile as manual NewZapret.
+    // Launch the same winws2 profile as manual NewZapret.
     Child worker;
     if(!prepare(false)) return ERROR_INVALID_PARAMETER;
     if(!worker.start(files.exe,cmd,rt.dir)) return lastFailure();

@@ -123,7 +123,12 @@ static bool run(Runtime &rt,bool verbose=true) {
         unsigned n=fixture("discord.com",v,80);
         CHECK(!rt.eval(filter,packet,n,&a) && !plan(packet,n,0).count);
         n=fixture("discord.media",v,8443); CHECK(plan(packet,n,0).target==Discord);
-        n=fixture("youtube.com",v,8443); CHECK(!plan(packet,n,0).count);
+        const unsigned ports[]={1023,1024,65535};
+        for(unsigned port : ports) {
+            n=fixture("youtube.com",v,port);
+            CHECK(bool(rt.eval(filter,packet,n,&a))==(port>=1024));
+            CHECK(bool(plan(packet,n,0).count)==(port>=1024));
+        }
         n=fixture("youtube.com",v);
         packet[(v?40:20)+13]|=2;
         CHECK(!plan(packet,n,0).count);

@@ -5,8 +5,14 @@ namespace nzsvc {
 template<class Backend> DWORD uninstall(Backend &b) {
     DWORD e=b.inspect();
     if(e) return e;
-    if(!b.present) return b.removeOwnedFile();
+    if(!b.present) {
+        // A previous uninstall may have removed the SCM entry before the link.
+        if(b.hasAdapter()) {b.detachSharing();b.checkCleanup();}
+        return b.removeOwnedFile();
+    }
+    b.detachSharing();
     if((e=b.stop())) return e;
+    b.checkCleanup();
     if((e=b.erase())) return e;
     return b.removeOwnedFile();
 }
@@ -46,6 +52,10 @@ struct Sim {
     DWORD create(){if(fail==3) return ERROR_ACCESS_DENIED; present=true; ++changes;return 0;}
     DWORD start(){if(fail==4) return ERROR_TIMEOUT; running=true;return 0;}
     DWORD enable(){if(fail==5 || !running) return ERROR_ACCESS_DENIED; automatic=true;return 0;}
+    bool detached=false,checked=false,orphan=false;
+    bool hasAdapter() const {return orphan;}
+    void detachSharing(){detached=present||orphan;}
+    void checkCleanup(){checked=detached&&!running;}
     DWORD stop(){if(fail==6) return ERROR_TIMEOUT; ++changes; running=false;return 0;}
     DWORD erase(){if(fail==7 || running) return ERROR_BUSY; ++changes; present=automatic=false;return 0;}
     DWORD removeOwnedFile(){if(foreign||present||running) return ERROR_ACCESS_DENIED; image=false;return 0;}
@@ -63,14 +73,22 @@ inline bool testLifecycle() {
     s.fail=7;
     if(!uninstall(s)||!s.image) return false;
     s.fail=0;
-    if(uninstall(s)||uninstall(s)||s.present||s.image||s.running||s.automatic) return false;
+    if(uninstall(s)||!s.checked||uninstall(s)||s.present||s.image||s.running||s.automatic) return false;
+    Sim stale; stale.orphan=true;
+    if(uninstall(stale)||!stale.detached||!stale.checked) return false;
     Sim other; other.foreign=other.present=other.image=true;
-    if(!install(other)||!uninstall(other)||other.changes||!other.image) return false;
+    if(!install(other)||!uninstall(other)||other.changes||other.detached||!other.image) return false;
     MIB_IPFORWARD_ROW2 route{};
     NET_LUID target{};target.Value=10; route.InterfaceLuid.Value=11;
     if(isDefault(route,target)) return false;
     route.InterfaceLuid=target;
     if(!isDefault(route,target)) return false;
+    route.NextHop.si_family=AF_INET;
+    route.NextHop.Ipv4.sin_addr.S_un.S_addr=0x02fa13c6u;
+    route.Metric=1;
+    if(!ownedRoute(route,target)) return false;
+    route.Metric=10;
+    if(ownedRoute(route,target)) return false;
     route.DestinationPrefix.PrefixLength=24;
     if(isDefault(route,target)) return false;
     MIB_IF_ROW2 row{};

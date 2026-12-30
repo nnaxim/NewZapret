@@ -3,6 +3,8 @@
 #include <sddl.h>
 #include <bcrypt.h>
 #include "payload/image.hpp"
+#include "../sites.hpp"
+#include "sharing.hpp"
 
 namespace nzsvc {
 inline bool correctHash(const unsigned char *data,DWORD size,const unsigned char* pin=expectedHash) {
@@ -68,6 +70,12 @@ struct Backend {
     bool running=false,present=false,automatic=false,registeredAtStart=false,deletionPending=false;
     DWORD rollbackError=0;
     const char* step="Проверка службы";
+    DWORD knownImage() const {
+        DWORD e=path.verify();
+        if(e==ERROR_REVISION_MISMATCH) e=path.verify(hotspotHash);
+        if(e==ERROR_REVISION_MISMATCH) e=path.verify(previousHash);
+        return e;
+    }
     DWORD status(SERVICE_STATUS_PROCESS &s) {
         DWORD needed=0;
         return QueryServiceStatusEx(service.h,SC_STATUS_PROCESS_INFO,(BYTE*)&s,sizeof(s),&needed)?0:lastFailure();
@@ -99,8 +107,7 @@ struct Backend {
 #ifdef NZ_DELETE
         if(!readonly) {
             step="Проверка владельца файла службы";
-            DWORD verified=path.verify();
-            if(verified==ERROR_REVISION_MISMATCH) verified=path.verify(previousHash);
+            DWORD verified=knownImage();
             if(verified && !missing(verified)) return verified;
         }
 #endif
@@ -115,8 +122,26 @@ struct Backend {
     DWORD verifyImage(){
         step="Проверка файла службы";
         DWORD e=path.verify();
-        if(e!=ERROR_REVISION_MISMATCH||path.verify(previousHash)) return e;
-        puts("Найдена служба 0.4.0. Обновляю её с сохранением резервной копии на время запуска.");
+        if(!e) {
+            static SiteLists old;
+            if((e=old.installed())) return e;
+            if(old.size==sites.size && !memcmp(old.raw,sites.raw,old.size)) return 0;
+            step="Обновление sites.txt";
+            bool wasRunning=running;
+            if((e=stop())) return e;
+            e=sites.save();
+            if(!e) e=start();
+            if(e) {
+                rollbackError=stop();
+                if(!rollbackError) rollbackError=old.save();
+                if(!rollbackError && wasRunning) rollbackError=start();
+            }
+            return e;
+        }
+        if(e!=ERROR_REVISION_MISMATCH) return e;
+        auto previous=path.verify(hotspotHash)==0?hotspotHash:previousHash;
+        if(path.verify(previous)) return e;
+        puts("Обновляю установленную службу.");
         step="Обновление службы";
         if(!correctHash(hostBytes,sizeof(hostBytes))) return ERROR_INVALID_DATA;
         GUID id{};
@@ -143,11 +168,12 @@ struct Backend {
             DeleteFileW(next);
             if(GetFileAttributesW(path.file)==INVALID_FILE_ATTRIBUTES)
                 MoveFileExW(prev,path.file,MOVEFILE_WRITE_THROUGH);
-            rollbackError=path.verify(previousHash);
+            rollbackError=path.verify(previous);
             if(!rollbackError && wasRunning) rollbackError=start();
             return e;
         }
         e=path.verify();
+        if(!e) e=sites.save();
         if(!e) e=start();
         if(!e) e=enable();
         if(!e) {
@@ -163,7 +189,7 @@ struct Backend {
                 rollbackError=lastFailure(); Sleep(100);
             }
         }
-        if(!rollbackError) rollbackError=path.verify(previousHash);
+        if(!rollbackError) rollbackError=path.verify(previous);
         if(!rollbackError && wasRunning) rollbackError=start();
         if(!rollbackError) puts("Предыдущая версия службы восстановлена.");
         return e;
@@ -213,6 +239,11 @@ struct Backend {
         return 0;
     }
     DWORD start() {
+        if(!registeredAtStart) {
+            step="Сохранение списка сайтов";
+            DWORD err=sites.save();
+            if(err) return err;
+        }
         step="Запуск фильтра и адаптера";
         SERVICE_STATUS_PROCESS s{};
         DWORD e=status(s);
@@ -249,6 +280,44 @@ struct Backend {
         return e?e:(s.dwCurrentState==SERVICE_RUNNING?0:ERROR_SERVICE_NOT_ACTIVE);
     }
 #endif
+    HRESULT sharingResult=S_OK;
+    bool adapterPending=false;
+    bool ourAdapter(NET_LUID &id) const {
+        if(ConvertInterfaceGuidToLuid(&adapterGuid,&id)!=NO_ERROR) return false;
+        MIB_IF_ROW2 row{};
+        row.InterfaceLuid=id;
+        return GetIfEntry2(&row)==NO_ERROR && IsEqualGUID(row.InterfaceGuid,adapterGuid) &&
+               !_wcsicmp(row.Alias,alias) && !row.InterfaceAndOperStatusFlags.HardwareInterface;
+    }
+    bool hasAdapter() const {
+        NET_LUID id{};
+        return ourAdapter(id);
+    }
+    void detachSharing() {
+        step="Отключение общего доступа NewZapret";
+        bool active,pub,priv;
+        sharingResult=sharingState(true,active,pub,priv);
+    }
+    void checkCleanup() {
+        // Wintun removes the adapter created by this service on close. If
+        // removal is delayed, withdraw only our exact route on that device.
+        for(int pass=0;pass<40;pass++) {
+            NET_LUID id{};
+            if(!ourAdapter(id)) return;
+            if(!pass) {
+                PMIB_IPFORWARD_TABLE2 t=nullptr;
+                if(!GetIpForwardTable2(AF_INET,&t)) {
+                    for(ULONG i=0;i<t->NumEntries;i++) {
+                        auto &r=t->Table[i];
+                        if(ownedRoute(r,id)) DeleteIpForwardEntry2(&r);
+                    }
+                    FreeMibTable(t);
+                }
+            }
+            Sleep(150);
+        }
+        adapterPending=true;
+    }
     DWORD stop() {
 #ifndef NZ_INSTALL
         step="Остановка службы";
@@ -290,10 +359,7 @@ struct Backend {
 #ifndef NZ_INSTALL
         step="Проверка и удаление файла службы";
 #endif
-        DWORD e=path.verify();
-#ifdef NZ_DELETE
-        if(e==ERROR_REVISION_MISMATCH) e=path.verify(previousHash);
-#endif
+        DWORD e=knownImage();
         if(!missing(e)) {
             if(e) return e;
             for(int i=0;i<40;i++) {

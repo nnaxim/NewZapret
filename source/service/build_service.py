@@ -21,8 +21,8 @@ out=Path('build')
 payload=out/'payload'
 payload.mkdir(parents=True,exist_ok=True)
 wt=Path('service/wintun.dll')
-terms=Path('service/WINTUN-LICENSE.txt')
-if digest(wt)!='e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce' or digest(terms)!='183adac21e7d96c508c8fd34d394b7b6708bc81564ad1bad61ab66143a008cd2':
+terms=Path('../LICENSE')
+if digest(wt)!='e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce':
     sys.exit('Unexpected Wintun 0.14.1 artifact')
 # Original build checks the pinned dependencies and generates both shared headers.
 subprocess.run([sys.executable,'build.py',zig],check=True)
@@ -38,6 +38,7 @@ subprocess.run([test_host],check=True,timeout=18)
 write(payload/'image.hpp',
       'constexpr unsigned char expectedHash[]={'+','.join(map(str,bytes.fromhex(digest(host))))+'};\n'
       +'constexpr unsigned char previousHash[]={'+','.join(map(str,bytes.fromhex('feb98283e47ac61be335d2de5c922ff1877177384734841a2f430c8083d2b137')))+'};\n'
+      +'constexpr unsigned char hotspotHash[]={'+','.join(map(str,bytes.fromhex('2f26dc0e5dd2cad245064eb205ab7bc40f111aeba826c3844fd598747259ec55')))+'};\n'
       +binary(terms,'termsBytes')+'#ifdef NZ_INSTALL\n'+binary(host,'hostBytes')+'#endif\n')
 for kind in ('install','delete'):
     exe=out/f'NewZapret_{kind}_service.exe'

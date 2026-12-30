@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/binary"
 	"io"
 	"net"
 	"net/netip"
@@ -45,6 +46,7 @@ type bridge struct {
 	nic   *channel.Endpoint
 	stack *stack.Stack
 	dial  dialFunc
+	dns   func([]byte) []byte
 	slots chan struct{}
 }
 
@@ -151,6 +153,10 @@ func (b *bridge) udp(req *udp.ForwarderRequest) bool {
 	go func() {
 		defer func() { <-b.slots }()
 		defer c.Close()
+		if b.dns != nil && id.LocalPort == 53 && netip.AddrFrom4(id.LocalAddress.As4()) == peer {
+			b.serveDNS(c)
+			return
+		}
 		up, err := b.connect(id, "udp4")
 		if err != nil {
 			return
@@ -175,4 +181,119 @@ func (b *bridge) udp(req *udp.ForwarderRequest) bool {
 		copyDatagrams(c, up)
 	}()
 	return true
+}
+
+// A connected UDP socket can succeed even when the DNS server never replies.
+// Try a second configured resolver on timeout or SERVFAIL, never on NXDOMAIN.
+func queryDNS(q []byte, servers []netip.Addr, dial dialFunc, timeout time.Duration) []byte {
+	if len(q) < 12 || q[2]&0x80 != 0 {
+		return nil
+	}
+	var fallback []byte
+	for _, server := range servers {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		deadline, _ := ctx.Deadline()
+		conn, err := dial(ctx, "udp4", net.JoinHostPort(server.String(), "53"))
+		cancel()
+		if err != nil {
+			continue
+		}
+		_ = conn.SetDeadline(deadline)
+		_, err = conn.Write(q)
+		reply := make([]byte, 65535)
+		n := 0
+		if err == nil {
+			n, err = conn.Read(reply)
+		}
+		conn.Close()
+		if err != nil || n < 12 || reply[0] != q[0] || reply[1] != q[1] || reply[2]&0x80 == 0 {
+			continue
+		}
+		if reply[3]&15 != 2 {
+			return reply[:n]
+		}
+		fallback = reply[:n]
+	}
+	// Some routers offer only one DNS server. When UDP is silent, try
+	// that same resolver over TCP. Preserve a normal UDP client's 512-byte
+	// limit and let it request a full reply explicitly if needed.
+	if fallback == nil && len(servers) > 0 && len(q) <= 65535 {
+		return dnsOverTCP(q, servers[0], dial, timeout)
+	}
+	return fallback
+}
+
+func dnsOverTCP(q []byte, server netip.Addr, dial dialFunc, timeout time.Duration) []byte {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	c, err := dial(ctx, "tcp4", net.JoinHostPort(server.String(), "53"))
+	if err != nil {
+		return nil
+	}
+	defer c.Close()
+	deadline, _ := ctx.Deadline()
+	c.SetDeadline(deadline)
+	frame := make([]byte, len(q)+2)
+	binary.BigEndian.PutUint16(frame, uint16(len(q)))
+	copy(frame[2:], q)
+	if n, err := c.Write(frame); err != nil || n != len(frame) {
+		return nil
+	}
+	if _, err := io.ReadFull(c, frame[:2]); err != nil {
+		return nil
+	}
+	size := int(binary.BigEndian.Uint16(frame[:2]))
+	if size < 12 {
+		return nil
+	}
+	a := make([]byte, size)
+	if _, err := io.ReadFull(c, a); err != nil || a[0] != q[0] || a[1] != q[1] || a[2]&0x80 == 0 {
+		return nil
+	}
+	if size > 512 {
+		// Copy the original uncompressed question so the client can match
+		// the truncated answer to its query and retry with DNS over TCP.
+		if binary.BigEndian.Uint16(q[4:6]) != 1 {
+			return nil
+		}
+		i := 12
+		for i < len(q) && q[i] != 0 {
+			if q[i] > 63 {
+				return nil
+			}
+			i += 1 + int(q[i])
+		}
+		if i+5 > len(q) || i+5 > 512 {
+			return nil
+		}
+		reply := append([]byte(nil), q[:i+5]...)
+		reply[2] = a[2] | 2
+		reply[3] = a[3]
+		clear(reply[6:12])
+		return reply
+	}
+	return a
+}
+
+// Windows ICS may multiplex DNS requests over one socket. Keep requests
+// independent so an unresponsive server cannot stall the TV's other lookups.
+func (b *bridge) serveDNS(c net.Conn) {
+	buf := make([]byte, 65535)
+	for {
+		c.SetReadDeadline(time.Now().Add(12 * time.Second))
+		n, err := c.Read(buf)
+		if err != nil {
+			return
+		}
+		if n < 12 || !b.acquire() {
+			continue
+		}
+		query := append([]byte(nil), buf[:n]...)
+		go func() {
+			defer func() { <-b.slots }()
+			if reply := b.dns(query); len(reply) > 0 {
+				_, _ = c.Write(reply)
+			}
+		}()
+	}
 }
