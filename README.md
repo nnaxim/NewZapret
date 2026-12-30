@@ -6,15 +6,9 @@ NewZapret помогает открыть YouTube, Discord и сайты из [s
 
 ## Быстрый старт
 
-Скачайте `NewZapret-Windows-x64.zip` и распакуйте всю папку. Для первого запуска откройте **NewZapret.exe**, подтвердите запрос Windows и оставьте окно открытым. Перезапустите Discord или откройте видео в новой вкладке.
+Скачайте `NewZapret-Windows-x64.zip` и распакуйте всю папку. Для первого запуска откройте **NewZapret.exe**, подтвердите запрос Windows и оставьте окно открытым
 
-| Что хотите сделать | Какой файл открыть |
-| --- | --- |
-| Запустить до закрытия окна | `NewZapret.exe` · для остановки нажмите **Ctrl+C** |
-| Включить автозапуск или обновить службу | `NewZapret_install_service.exe` · сначала закройте обычную версию |
-| Удалить службу и отключить её раздачу | `NewZapret_delete_service.exe` · сначала выключите мобильный хот-спот |
-
-Выберите один режим. Если служба уже работает, открывать обычную версию не нужно. Если вы обновляетесь с 0.4.0, запустите **новый установщик службы**. Замена файлов в папке сама по себе не обновляет установленную службу.
+Выберите один режим. Если служба уже работает, открывать обычную версию не нужно. Если вы обновляетесь с 0.4.0, запустите **новый установщик службы**. Замена файлов в папке сама по себе не обновляет установленную службу
 
 ## Как добавить сайт
 
@@ -32,14 +26,7 @@ NewZapret помогает открыть YouTube, Discord и сайты из [s
 
 В список входят домены приложений, авторизации, обложек и видеопотоков. Чтобы устройство использовало NewZapret на ПК, подключите его к [мобильному хот-споту компьютера](HOTSPOT.md).
 
-Официальные приложения · [Android](https://play.google.com/store/apps/details?id=com.google.android.youtube) · [iPhone и iPad](https://apps.apple.com/app/youtube/id544007664) · [Android TV](https://play.google.com/store/apps/details?id=com.google.android.youtube.tv) · [Smart TV и игровые консоли](https://support.google.com/youtube/answer/16432961?hl=ru)
-
-## Если что-то не работает
-
-- **Не открывается сайт.** Проверьте имя в списке. Для видео и картинок может понадобиться домен отдельного сервера. Добавление домена не гарантирует доступ при любой блокировке.
-- **Программа закрывается.** Проверьте, не запущена ли служба или другой сетевой фильтр. Сборка не подписана. Не отключайте защиту Windows.
-- **Телефон в сети, а ТВ нет.** Откройте [проверку по значкам на экране телевизора](HOTSPOT.md). Начните с Wi-Fi, IP-адреса и шлюза.
-- **Проблемы с голосовой связью.** Фильтр проверяет исходящий TCP и UDP на порту 443 и в диапазоне 1024–65535. Он не открывает входящие порты. Помимо доменных правил есть обработка Discord Discovery и STUN, поэтому она может затронуть звонки в других приложениях.
+Официальные приложения [Android](https://play.google.com/store/apps/details?id=com.google.android.youtube) [iPhone и iPad](https://apps.apple.com/app/youtube/id544007664) [Android TV](https://play.google.com/store/apps/details?id=com.google.android.youtube.tv) [Smart TV и игровые консоли](https://support.google.com/youtube/answer/16432961?hl=ru)
 
 ## Сборка и выпуск
 
@@ -62,4 +49,4 @@ git push origin v0.5.0
 
 ## Компоненты
 
-В основе проекта — [zapret2](https://github.com/bol-van/zapret2/tree/v1.0.7), сборка и списки [Flowseal](https://github.com/Flowseal/zapret-discord-youtube), [WinDivert](https://github.com/basil00/WinDivert/tree/v2.2.2), [Cygwin](https://cygwin.com/licensing.html) и [LuaJIT](https://luajit.org/). Для раздачи используются [Wintun](https://www.wintun.net/) и [gVisor](https://github.com/google/gvisor). [Исходники Cygwin](https://cygwin.com/git.html) · [Лицензии и авторы](LICENSE).
+В основе проекта - [zapret2](https://github.com/bol-van/zapret2/tree/v1.0.7), сборка и списки [Flowseal](https://github.com/Flowseal/zapret-discord-youtube), [WinDivert](https://github.com/basil00/WinDivert/tree/v2.2.2), [Cygwin](https://cygwin.com/licensing.html) и [LuaJIT](https://luajit.org/). Для раздачи используются [Wintun](https://www.wintun.net/) и [gVisor](https://github.com/google/gvisor). [Исходники Cygwin](https://cygwin.com/git.html) · [Лицензии и авторы](LICENSE)
